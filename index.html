@@ -9,19 +9,14 @@
 :root{--bg:#000;--fg:#fff;--panel:rgba(0,0,0,.55);--accent:#34c759}
 html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:-apple-system,system-ui,sans-serif;overflow:hidden}
 video,canvas#o{position:fixed;inset:0;width:100%;height:100%}
-video{object-fit:cover;transform-origin:50% 50%}
-canvas#o{touch-action:none}
-#hud{position:fixed;left:0;right:0;top:calc(env(safe-area-inset-top,0px) + 12px);display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none}
+video{object-fit:cover}
+#hud{position:fixed;left:0;right:0;top:calc(env(safe-area-inset-top,0px) + 12px);display:flex;flex-direction:column;align-items:center;gap:6px}
 .chip{background:var(--panel);padding:8px 16px;border-radius:99px;font-weight:600;font-variant-numeric:tabular-nums}
-#hint{font-size:15px}
-#row{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 120px);display:flex;justify-content:center;gap:8px}
-.pill{background:var(--panel);color:var(--fg);border:0;border-radius:99px;padding:9px 14px;font-size:14px;font-weight:600}
-.pill.on{background:#fff;color:#000}
-#bar{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 24px);display:flex;justify-content:center;align-items:center;gap:36px}
-#fmt{background:var(--panel);color:var(--fg);border:0;border-radius:99px;padding:12px 18px;font-size:15px;font-weight:600;min-width:70px}
-#shutter{width:76px;height:76px;border-radius:50%;border:4px solid #fff;background:rgba(255,255,255,.25);padding:0;transition:all .2s}
-#shutter.ready{border-color:var(--accent);background:var(--accent);box-shadow:0 0 24px 6px rgba(52,199,89,.8)}
-.sp{width:70px}
+#hint{font-size:14px;font-weight:500}
+#bar{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 24px);display:flex;justify-content:center;align-items:center;gap:24px}
+#shutter{width:72px;height:72px;border-radius:50%;border:4px solid #fff;background:rgba(255,255,255,.25);padding:0}
+#auto,#fmt{background:var(--panel);color:var(--fg);border:0;border-radius:99px;padding:12px 18px;font-size:15px;font-weight:600;min-width:84px}
+#auto.on{background:var(--accent);color:#000}
 .full{position:fixed;inset:0;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center}
 .full[hidden]{display:none}
 .full img{max-width:100%;max-height:72%;border-radius:12px}
@@ -33,17 +28,10 @@ canvas#o{touch-action:none}
 <video id="v" playsinline muted autoplay></video>
 <canvas id="o"></canvas>
 <div id="hud"><div class="chip" id="score">Score: –</div><div class="chip" id="hint">Motiv suchen …</div></div>
-<div id="row">
-  <button class="pill on" id="mScan">Scannen</button>
-  <button class="pill" id="mOwn">Eigener Rahmen</button>
-  <button class="pill on" data-z="1">1×</button>
-  <button class="pill" data-z="2">2×</button>
-  <button class="pill" data-z="3">3×</button>
-</div>
-<div id="bar"><button id="fmt">4:5</button><button id="shutter" aria-label="Foto aufnehmen"></button><div class="sp"></div></div>
+<div id="bar"><button id="fmt">9:16</button><button id="shutter" aria-label="Foto aufnehmen"></button><button id="auto">Auto: aus</button></div>
 <div class="full" id="start">
   <h2>Rahmen-Kamera</h2>
-  <p>Tippe auf „Scannen“. Die Kamera zeigt dir, wohin du dich bewegen musst. Wenn der Auslöser grün leuchtet, sitzt das Bild.</p>
+  <p>Richte die Kamera auf ein Motiv. Wenn der Rahmen grün wird und der Score hoch ist, sitzt das Bild.</p>
   <button class="btn" id="go">Kamera starten</button>
   <p id="msg"></p>
 </div>
@@ -57,49 +45,32 @@ const $=id=>document.getElementById(id);
 const v=$('v'),o=$('o'),ctx=o.getContext('2d');
 const a=document.createElement('canvas'),actx=a.getContext('2d',{willReadFrequently:true});
 const clamp=(x,lo,hi)=>Math.min(hi,Math.max(lo,x));
-const FM=[['3:4',3/4],['4:5',4/5],['1:1',1],['9:16',9/16]];
-let fmt=1,mode='scan',z=1,own=null,T=null,scanUntil=0,aligned=false;
-let box=null,sharpNorm=0,maxSharp=1e-6,good=false,last=0,score=null,hint='Motiv suchen …',ready=false;
+const FM=[['9:16',9/16],['4:5',4/5],['Voll',0]];
+let fmt=0,box=null,sharpNorm=0,maxSharp=1e-6,good=false,goodSince=0,auto=false,cool=0,last=0,score=null,hint='Motiv suchen …';
 
 $('go').onclick=async()=>{
   try{
     const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}},audio:false});
-    v.srcObject=s;await v.play();$('start').hidden=true;scanUntil=performance.now()+1200;requestAnimationFrame(loop);
+    v.srcObject=s;await v.play();$('start').hidden=true;requestAnimationFrame(loop);
   }catch(e){
     $('msg').textContent='Kamera nicht verfügbar. Öffne die Seite in Safari und erlaube den Kamerazugriff.';
   }
 };
-$('fmt').onclick=()=>{fmt=(fmt+1)%4;$('fmt').textContent=FM[fmt][0];own=null;T=null};
-$('mScan').onclick=()=>{mode='scan';T=null;scanUntil=performance.now()+1200;setMode()};
-$('mOwn').onclick=()=>{mode='own';own=null;T=null;setMode()};
-function setMode(){$('mScan').classList.toggle('on',mode==='scan');$('mOwn').classList.toggle('on',mode==='own')}
-document.querySelectorAll('[data-z]').forEach(b=>b.onclick=()=>{
-  z=+b.dataset.z;v.style.transform='scale('+z+')';T=null;
-  document.querySelectorAll('[data-z]').forEach(x=>x.classList.toggle('on',x===b));
-});
+$('auto').onclick=()=>{auto=!auto;$('auto').classList.toggle('on',auto);$('auto').textContent='Auto: '+(auto?'an':'aus')};
+$('fmt').onclick=()=>{fmt=(fmt+1)%3;$('fmt').textContent=FM[fmt][0]};
 $('shutter').onclick=capture;
 $('close').onclick=()=>{$('shot').hidden=true};
 
-let ds=null;
-o.addEventListener('pointerdown',e=>{if(mode==='own')ds={x:e.clientX,y:e.clientY}});
-o.addEventListener('pointermove',e=>{
-  if(!ds)return;
-  const w=Math.abs(e.clientX-ds.x);if(w<40)return;
-  const h=w/FM[fmt][1];
-  own={x:Math.min(ds.x,e.clientX),y:e.clientY>=ds.y?ds.y:ds.y-h,w,h};
-});
-o.addEventListener('pointerup',()=>{ds=null});
-
 function cropRect(){
-  if(mode==='own'&&own)return own;
   const W=innerWidth,H=innerHeight,r=FM[fmt][1];
-  let w=W*.94,h=w/r;if(h>H*.78){h=H*.78;w=h*r}
+  if(!r)return{x:0,y:0,w:W,h:H};
+  let w=W,h=W/r;if(h>H){h=H;w=H*r}
   return{x:(W-w)/2,y:(H-h)/2,w,h};
 }
 function view(){
-  const W=innerWidth,H=innerHeight,vw=v.videoWidth,vh=v.videoHeight,s0=Math.max(W/vw,H/vh);
-  const ox0=(W-vw*s0)/2,oy0=(H-vh*s0)/2;
-  return{sc:s0*z,ox:W/2-(W/2-ox0)*z,oy:H/2-(H/2-oy0)*z};
+  const W=innerWidth,H=innerHeight,vw=v.videoWidth,vh=v.videoHeight;
+  const sc=Math.max(W/vw,H/vh);
+  return{sc,ox:(W-vw*sc)/2,oy:(H-vh*sc)/2};
 }
 function map(nx,ny){const t=view();return{x:t.ox+nx*v.videoWidth*t.sc,y:t.oy+ny*v.videoHeight*t.sc,sc:t.sc}}
 
@@ -119,7 +90,6 @@ function nearestThird(x,y,R){
   }
   best.d=bd;return best;
 }
-const lerpR=(p,q,k)=>({x:p.x+k*(q.x-p.x),y:p.y+k*(q.y-p.y),w:p.w+k*(q.w-p.w),h:p.h+k*(q.h-p.h)});
 
 function analyze(now){
   const vw=v.videoWidth,vh=v.videoHeight;if(!vw)return;
@@ -153,7 +123,7 @@ function analyze(now){
   for(let y=0;y<H;y++)for(let x=0;x<W;x++){
     const w=Math.max(0,s[y*W+x]-thr);tw+=w;cx+=w*x;cy+=w*y;
   }
-  if(tw<1){box=null;good=false;score=null;T=null;ready=false;hint='Motiv suchen …';return}
+  if(tw<1){box=null;good=false;score=null;hint='Motiv suchen …';return}
   cx/=tw;cy/=tw;
   let vx=0,vy=0;
   for(let y=0;y<H;y++)for(let x=0;x<W;x++){
@@ -163,9 +133,9 @@ function analyze(now){
   box=box?{x:box.x+.3*(t.x-box.x),y:box.y+.3*(t.y-box.y),w:box.w+.3*(t.w-box.w),h:box.h+.3*(t.h-box.h)}:t;
 
   const R=cropRect(),c=map(box.x,box.y),m=Math.min(R.w,R.h);
-  const bw=box.w*vw*c.sc,bh=box.h*vh*c.sc,area=bw*bh/(R.w*R.h);
   const nt=nearestThird(c.x,c.y,R);
   good=nt.d<m*.08;
+  const bw=box.w*vw*c.sc,bh=box.h*vh*c.sc,area=bw*bh/(R.w*R.h);
   const F={
     comp:clamp(1-nt.d/(m*.4),0,1),
     sh:sharpNorm,
@@ -182,28 +152,9 @@ function analyze(now){
     col:'Wenig Farbe und Kontrast',
     sz:area<.12?'Näher ran':'Etwas weiter weg'
   };
-  const quality=score>=80?'Perfekt, jetzt auslösen':(F[worst]<.7?msg[worst]:'Fast gut');
-
-  aligned=false;
-  if(mode==='scan'){
-    if(now<scanUntil){T=null;hint='Scanne …'}
-    else{
-      const asp=R.w/R.h,fh=Math.max(bh/.55,bw/(.55*asp)),fw=fh*asp;
-      const tx=c.x<R.x+R.w/2?1/3:2/3,ty=c.y<R.y+R.h/2?1/3:2/3;
-      const nT={x:c.x-tx*fw,y:c.y-ty*fh,w:fw,h:fh};
-      T=T?lerpR(T,nT,.3):nT;
-      const dx=(T.x+T.w/2)-(R.x+R.w/2),dy=(T.y+T.h/2)-(R.y+R.h/2),ratio=T.w/R.w,tol=m*.08;
-      aligned=Math.abs(dx)<tol&&Math.abs(dy)<tol&&Math.abs(ratio-1)<.15;
-      if(aligned)hint=quality;
-      else if(ratio<.85)hint='Näher ran oder zoomen';
-      else if(ratio>1.18)hint='Weiter weg oder rauszoomen';
-      else if(Math.abs(dx)>tol)hint=dx<0?'Nach links schwenken':'Nach rechts schwenken';
-      else hint=dy<0?'Nach oben kippen':'Nach unten kippen';
-    }
-  }else{
-    T=null;hint=own?quality:'Rahmen mit dem Finger aufziehen';
-  }
-  ready=(mode==='scan'?aligned:good)&&score>=65&&sharpNorm>.5;
+  hint=score>=80?'Perfekt, jetzt auslösen':(F[worst]<.7?msg[worst]:'Fast gut');
+  if(good){if(!goodSince)goodSince=now}else goodSince=0;
+  if(auto&&good&&score>=70&&sharpNorm>.6&&goodSince&&now-goodSince>700&&now>cool){cool=now+3500;goodSince=0;capture()}
 }
 
 function draw(){
@@ -214,7 +165,6 @@ function draw(){
   ctx.fillStyle='rgba(0,0,0,.55)';
   ctx.fillRect(0,0,W,R.y);ctx.fillRect(0,R.y+R.h,W,H-R.y-R.h);
   ctx.fillRect(0,R.y,R.x,R.h);ctx.fillRect(R.x+R.w,R.y,W-R.x-R.w,R.h);
-  ctx.strokeStyle='rgba(255,255,255,.8)';ctx.lineWidth=2;ctx.strokeRect(R.x,R.y,R.w,R.h);
   ctx.strokeStyle='rgba(255,255,255,.3)';ctx.lineWidth=1;ctx.beginPath();
   for(const f of [1/3,2/3]){
     ctx.moveTo(R.x+R.w*f,R.y);ctx.lineTo(R.x+R.w*f,R.y+R.h);
@@ -223,15 +173,14 @@ function draw(){
   ctx.stroke();
   $('score').textContent=score==null?'Score: –':'Score: '+score;
   $('hint').textContent=hint;
-  $('shutter').classList.toggle('ready',ready);
-  if(box){
-    const c=map(box.x,box.y),bw=box.w*v.videoWidth*c.sc,bh=box.h*v.videoHeight*c.sc;
-    ctx.strokeStyle=good?'#34c759':'#ffd60a';ctx.lineWidth=3;ctx.beginPath();
-    ctx.roundRect(c.x-bw/2,c.y-bh/2,bw,bh,10);ctx.stroke();
-  }
-  if(T){
-    ctx.strokeStyle=aligned?'#34c759':'#ffffff';ctx.lineWidth=4;ctx.setLineDash([14,10]);
-    ctx.beginPath();ctx.roundRect(T.x,T.y,T.w,T.h,12);ctx.stroke();ctx.setLineDash([]);
+  if(!box)return;
+  const c=map(box.x,box.y),bw=box.w*v.videoWidth*c.sc,bh=box.h*v.videoHeight*c.sc;
+  ctx.strokeStyle=good?'#34c759':'#ffd60a';ctx.lineWidth=3;ctx.beginPath();
+  ctx.roundRect(c.x-bw/2,c.y-bh/2,bw,bh,10);ctx.stroke();
+  if(!good){
+    const nt=nearestThird(c.x,c.y,R);
+    ctx.fillStyle='rgba(255,255,255,.85)';ctx.beginPath();ctx.arc(nt.x,nt.y,8,0,Math.PI*2);ctx.fill();
+    ctx.strokeStyle='rgba(255,255,255,.6)';ctx.setLineDash([6,6]);ctx.beginPath();ctx.moveTo(c.x,c.y);ctx.lineTo(nt.x,nt.y);ctx.stroke();ctx.setLineDash([]);
   }
 }
 
