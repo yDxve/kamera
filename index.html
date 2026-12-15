@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Rahmen-Kamera</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+:root{--bg:#000;--fg:#fff;--panel:rgba(0,0,0,.55);--accent:#34c759}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:-apple-system,system-ui,sans-serif;overflow:hidden}
+video,canvas#o{position:fixed;inset:0;width:100%;height:100%}
+video{object-fit:cover}
+#hud{position:fixed;left:0;right:0;top:calc(env(safe-area-inset-top,0px) + 12px);display:flex;flex-direction:column;align-items:center;gap:6px}
+.chip{background:var(--panel);padding:8px 16px;border-radius:99px;font-weight:600;font-variant-numeric:tabular-nums}
+#hint{font-size:14px;font-weight:500}
+#bar{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 24px);display:flex;justify-content:center;align-items:center;gap:24px}
+#shutter{width:72px;height:72px;border-radius:50%;border:4px solid #fff;background:rgba(255,255,255,.25);padding:0}
+#auto,#fmt{background:var(--panel);color:var(--fg);border:0;border-radius:99px;padding:12px 18px;font-size:15px;font-weight:600;min-width:84px}
+#auto.on{background:var(--accent);color:#000}
+.full{position:fixed;inset:0;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center}
+.full[hidden]{display:none}
+.full img{max-width:100%;max-height:72%;border-radius:12px}
+.btn{background:var(--accent);color:#000;border:0;border-radius:12px;padding:14px 24px;font-size:17px;font-weight:700}
+#msg{color:#ffd60a;max-width:320px}
+</style>
+</head>
+<body>
+<video id="v" playsinline muted autoplay></video>
+<canvas id="o"></canvas>
+<div id="hud"><div class="chip" id="score">Score: –</div><div class="chip" id="hint">Motiv suchen …</div></div>
+<div id="bar"><button id="fmt">9:16</button><button id="shutter" aria-label="Foto aufnehmen"></button><button id="auto">Auto: aus</button></div>
+<div class="full" id="start">
+  <h2>Rahmen-Kamera</h2>
+  <p>Richte die Kamera auf ein Motiv. Wenn der Rahmen grün wird und der Score hoch ist, sitzt das Bild.</p>
+  <button class="btn" id="go">Kamera starten</button>
+  <p id="msg"></p>
+</div>
+<div class="full" id="shot" hidden>
+  <img id="img" alt="Aufgenommenes Foto">
+  <p>Zum Speichern das Bild gedrückt halten und „Zu Fotos hinzufügen“ wählen.</p>
+  <button class="btn" id="close">Weiter fotografieren</button>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const v=$('v'),o=$('o'),ctx=o.getContext('2d');
+const a=document.createElement('canvas'),actx=a.getContext('2d',{willReadFrequently:true});
+const clamp=(x,lo,hi)=>Math.min(hi,Math.max(lo,x));
+const FM=[['9:16',9/16],['4:5',4/5],['Voll',0]];
+let fmt=0,box=null,sharpNorm=0,maxSharp=1e-6,good=false,goodSince=0,auto=false,cool=0,last=0,score=null,hint='Motiv suchen …';
+
+$('go').onclick=async()=>{
+  try{
+    const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}},audio:false});
+    v.srcObject=s;await v.play();$('start').hidden=true;requestAnimationFrame(loop);
+  }catch(e){
+    $('msg').textContent='Kamera nicht verfügbar. Öffne die Seite in Safari und erlaube den Kamerazugriff.';
+  }
+};
+$('auto').onclick=()=>{auto=!auto;$('auto').classList.toggle('on',auto);$('auto').textContent='Auto: '+(auto?'an':'aus')};
+$('fmt').onclick=()=>{fmt=(fmt+1)%3;$('fmt').textContent=FM[fmt][0]};
+$('shutter').onclick=capture;
+$('close').onclick=()=>{$('shot').hidden=true};
+
+function cropRect(){
+  const W=innerWidth,H=innerHeight,r=FM[fmt][1];
+  if(!r)return{x:0,y:0,w:W,h:H};
+  let w=W,h=W/r;if(h>H){h=H;w=H*r}
+  return{x:(W-w)/2,y:(H-h)/2,w,h};
+}
+function view(){
+  const W=innerWidth,H=innerHeight,vw=v.videoWidth,vh=v.videoHeight;
+  const sc=Math.max(W/vw,H/vh);
+  return{sc,ox:(W-vw*sc)/2,oy:(H-vh*sc)/2};
+}
+function map(nx,ny){const t=view();return{x:t.ox+nx*v.videoWidth*t.sc,y:t.oy+ny*v.videoHeight*t.sc,sc:t.sc}}
+
+function capture(){
+  const R=cropRect(),t=view();
+  const sx=(R.x-t.ox)/t.sc,sy=(R.y-t.oy)/t.sc,sw=R.w/t.sc,sH=R.h/t.sc;
+  const c=document.createElement('canvas');c.width=Math.round(sw);c.height=Math.round(sH);
+  c.getContext('2d').drawImage(v,sx,sy,sw,sH,0,0,c.width,c.height);
+  $('img').src=c.toDataURL('image/jpeg',.95);$('shot').hidden=false;
+}
+
+function nearestThird(x,y,R){
+  let best=null,bd=1e9;
+  for(const f of [1/3,2/3])for(const g of [1/3,2/3]){
+    const px=R.x+R.w*f,py=R.y+R.h*g,d=Math.hypot(x-px,y-py);
+    if(d<bd){bd=d;best={x:px,y:py}}
+  }
+  best.d=bd;return best;
+}
+
+function analyze(now){
+  const vw=v.videoWidth,vh=v.videoHeight;if(!vw)return;
+  const W=96,H=Math.round(W*vh/vw);a.width=W;a.height=H;
+  actx.drawImage(v,0,0,W,H);
+  const d=actx.getImageData(0,0,W,H).data,n=W*H;
+  let mr=0,mg=0,mb=0;
+  for(let i=0;i<n;i++){mr+=d[4*i];mg+=d[4*i+1];mb+=d[4*i+2]}
+  mr/=n;mg/=n;mb/=n;
+  const g=new Float32Array(n),s=new Float32Array(n);
+  let lum=0,clip=0,sat=0;
+  for(let i=0;i<n;i++){
+    const r=d[4*i],gg=d[4*i+1],b=d[4*i+2];
+    g[i]=.299*r+.587*gg+.114*b;lum+=g[i];
+    if(g[i]<12||g[i]>245)clip++;
+    const mx=Math.max(r,gg,b),mn=Math.min(r,gg,b);sat+=mx?(mx-mn)/mx:0;
+    s[i]=Math.hypot(r-mr,gg-mg,b-mb);
+  }
+  lum/=n;sat/=n;clip/=n;
+  let lv=0;for(let i=0;i<n;i++)lv+=(g[i]-lum)**2;
+  const lumSd=Math.sqrt(lv/n);
+  let sharp=0,sum=0,sum2=0;
+  for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){
+    const i=y*W+x,e=Math.abs(g[i+1]-g[i-1])+Math.abs(g[i+W]-g[i-W]);
+    sharp+=e*e;s[i]+=.5*e;
+  }
+  sharp/=n;maxSharp=Math.max(maxSharp*.995,sharp);sharpNorm=clamp(sharp/maxSharp,0,1);
+  for(let i=0;i<n;i++){sum+=s[i];sum2+=s[i]*s[i]}
+  const mean=sum/n,sd=Math.sqrt(Math.max(0,sum2/n-mean*mean)),thr=mean+sd;
+  let tw=0,cx=0,cy=0;
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    const w=Math.max(0,s[y*W+x]-thr);tw+=w;cx+=w*x;cy+=w*y;
+  }
+  if(tw<1){box=null;good=false;score=null;hint='Motiv suchen …';return}
+  cx/=tw;cy/=tw;
+  let vx=0,vy=0;
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    const w=Math.max(0,s[y*W+x]-thr);vx+=w*(x-cx)**2;vy+=w*(y-cy)**2;
+  }
+  const t={x:cx/W,y:cy/H,w:clamp(3.2*Math.sqrt(vx/tw)/W,.15,.9),h:clamp(3.2*Math.sqrt(vy/tw)/H,.15,.9)};
+  box=box?{x:box.x+.3*(t.x-box.x),y:box.y+.3*(t.y-box.y),w:box.w+.3*(t.w-box.w),h:box.h+.3*(t.h-box.h)}:t;
+
+  const R=cropRect(),c=map(box.x,box.y),m=Math.min(R.w,R.h);
+  const nt=nearestThird(c.x,c.y,R);
+  good=nt.d<m*.08;
+  const bw=box.w*vw*c.sc,bh=box.h*vh*c.sc,area=bw*bh/(R.w*R.h);
+  const F={
+    comp:clamp(1-nt.d/(m*.4),0,1),
+    sh:sharpNorm,
+    ex:clamp(1-Math.abs(lum-125)/110-clip*1.5,0,1),
+    col:.5*clamp(lumSd/60,0,1)+.5*clamp(sat/.4,0,1),
+    sz:area<.12?area/.12:area>.65?clamp(1-(area-.65)/.35,0,1):1
+  };
+  score=Math.round(100*(.3*F.comp+.25*F.sh+.15*F.ex+.2*F.col+.1*F.sz));
+  const worst=Object.keys(F).reduce((p,k)=>F[k]<F[p]?k:p,'comp');
+  const msg={
+    comp:'Motiv auf einen Punkt schieben',
+    sh:'Ruhig halten, Bild unscharf',
+    ex:lum<125?'Zu dunkel, mehr Licht':'Zu hell',
+    col:'Wenig Farbe und Kontrast',
+    sz:area<.12?'Näher ran':'Etwas weiter weg'
+  };
+  hint=score>=80?'Perfekt, jetzt auslösen':(F[worst]<.7?msg[worst]:'Fast gut');
+  if(good){if(!goodSince)goodSince=now}else goodSince=0;
+  if(auto&&good&&score>=70&&sharpNorm>.6&&goodSince&&now-goodSince>700&&now>cool){cool=now+3500;goodSince=0;capture()}
+}
+
+function draw(){
+  const dpr=devicePixelRatio||1,W=innerWidth,H=innerHeight;
+  if(o.width!==W*dpr||o.height!==H*dpr){o.width=W*dpr;o.height=H*dpr}
+  ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+  const R=cropRect();
+  ctx.fillStyle='rgba(0,0,0,.55)';
+  ctx.fillRect(0,0,W,R.y);ctx.fillRect(0,R.y+R.h,W,H-R.y-R.h);
+  ctx.fillRect(0,R.y,R.x,R.h);ctx.fillRect(R.x+R.w,R.y,W-R.x-R.w,R.h);
+  ctx.strokeStyle='rgba(255,255,255,.3)';ctx.lineWidth=1;ctx.beginPath();
+  for(const f of [1/3,2/3]){
+    ctx.moveTo(R.x+R.w*f,R.y);ctx.lineTo(R.x+R.w*f,R.y+R.h);
+    ctx.moveTo(R.x,R.y+R.h*f);ctx.lineTo(R.x+R.w,R.y+R.h*f);
+  }
+  ctx.stroke();
+  $('score').textContent=score==null?'Score: –':'Score: '+score;
+  $('hint').textContent=hint;
+  if(!box)return;
+  const c=map(box.x,box.y),bw=box.w*v.videoWidth*c.sc,bh=box.h*v.videoHeight*c.sc;
+  ctx.strokeStyle=good?'#34c759':'#ffd60a';ctx.lineWidth=3;ctx.beginPath();
+  ctx.roundRect(c.x-bw/2,c.y-bh/2,bw,bh,10);ctx.stroke();
+  if(!good){
+    const nt=nearestThird(c.x,c.y,R);
+    ctx.fillStyle='rgba(255,255,255,.85)';ctx.beginPath();ctx.arc(nt.x,nt.y,8,0,Math.PI*2);ctx.fill();
+    ctx.strokeStyle='rgba(255,255,255,.6)';ctx.setLineDash([6,6]);ctx.beginPath();ctx.moveTo(c.x,c.y);ctx.lineTo(nt.x,nt.y);ctx.stroke();ctx.setLineDash([]);
+  }
+}
+
+function loop(t){
+  if(t-last>100){last=t;analyze(t)}
+  draw();requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
